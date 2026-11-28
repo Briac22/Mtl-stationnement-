@@ -122,9 +122,14 @@ button, input { font: inherit; color: inherit; }
   position: fixed; z-index: 1000; inset: auto 0 0; max-width: 640px; max-height: 78vh; margin: 0 auto;
   padding: 6px 14px calc(env(safe-area-inset-bottom) + 12px); overflow: auto;
   background: var(--bg); border-radius: 18px 18px 0 0; box-shadow: 0 -6px 24px rgba(0, 0, 0, .16);
+  overscroll-behavior: contain; transition: transform .2s ease;
 }
-.grab { display: block; position: relative; width: 64px; height: 22px; margin: 0 auto 6px; border: 0; background: transparent; cursor: pointer; }
-.grab::before { content: ""; position: absolute; inset: 9px 16px auto; height: 5px; border-radius: 3px; background: var(--line); }
+.sheet.dragging { transition: none; }
+.grab {
+  position: sticky; top: -6px; z-index: 2; display: block; width: calc(100% + 28px); height: 28px; margin: -6px -14px 2px;
+  border: 0; background: var(--bg); cursor: pointer; touch-action: none;
+}
+.grab::before { content: ""; position: absolute; top: 11px; left: 50%; width: 40px; height: 5px; margin-left: -20px; border-radius: 3px; background: var(--line); }
 
 .head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .title { margin: 0; font: 700 21px/1.1 var(--display); letter-spacing: .2px; }

@@ -21,7 +21,8 @@
     rules: '6fb60df7-f1ef-4375-bc0f-c433040207a4',
     rulePeriods: 'bd0df28d-7813-4d27-b445-129fb214f7f7',
     periods: 'ac63b662-f3c9-4f36-960b-d47af185762b',
-    signs: '7f1d4ae9-1a12-46d7-953e-6b9c18c78680'
+    signs: '7f1d4ae9-1a12-46d7-953e-6b9c18c78680',
+    hydrants: '75d2f1e2-b88d-4784-87df-5e7fc1e491a9'
   };
   const OVERPASS = [
     'https://overpass-api.de/api/interpreter',
@@ -37,6 +38,22 @@
   const SHORT_ZONE = 15;        // m, reach of "at all times" and reserved signs
   const CELL = 0.0005;          // spatial index cell, degrees
 
+  // Parking bans that apply without any sign (Code de la sécurité routière), in metres.
+  const INTERSECTION_CLEARANCE = 5;  // from the curb of the crossing street
+  const CROSSWALK_CLEARANCE = 6.5;   // from the crosswalk centre: 5 m + half its width
+  const HYDRANT_CLEARANCE = 3;
+  const CLEAR_ORDER = ['intersection', 'crosswalk', 'hydrant'];
+  const CLEAR_TEXT = {
+    intersection: "À moins de 5 m d'une intersection",
+    crosswalk: "À moins de 5 m d'un passage pour piétons",
+    hydrant: "À moins de 3 m d'une borne d'incendie"
+  };
+  const PARKING_TYPES = new Set(['residential', 'tertiary', 'secondary', 'primary', 'unclassified', 'living_street']);
+  // Roads fetched only to detect intersections.
+  const STREET_TYPES = [...PARKING_TYPES, 'trunk', 'trunk_link', 'primary_link', 'secondary_link', 'tertiary_link', 'motorway_link'].join('|');
+  const HALF_WIDTH = { trunk: 10, primary: 9, secondary: 7, tertiary: 6, residential: 5, unclassified: 5, living_street: 3.5 };
+  const STREETS_VERSION = 2;    // bump when the cached street format changes
+
   const COLORS = { free: '#13a457', paid: '#d62b23', permit: '#6d3bd6', cleaning: '#ea7a00', banned: '#4a5057', unknown: '#9aa3ab' };
   const DRAW_ORDER = { unknown: 0, banned: 1, paid: 2, permit: 3, cleaning: 4, free: 5 };
   const LABELS = { free: 'Gratuit', paid: 'Payant', permit: 'Vignette requise', cleaning: 'Nettoyage', banned: 'Interdit', unknown: 'Pas de données' };
@@ -47,6 +64,7 @@
   // ---------------------------------------------------------------------------
 
   const $ = id => document.getElementById(id);
+  const toNumber = v => parseFloat(String(v ?? '').replace(',', '.'));
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const prefs = {
     get(key) { try { return JSON.parse(localStorage.getItem(key)); } catch { return null; } },
@@ -73,9 +91,11 @@
     };
     return {
       get: (store, key) => run(store, 'readonly', s => s.get(key)),
-      put: (store, key, value) => run(store, 'readwrite', s => s.put(value, key))
+      put: (store, key, value) => run(store, 'readwrite', s => s.put(value, key)),
+      clear: store => run(store, 'readwrite', s => s.clear())
     };
   })();
+  if (prefs.get('mtlpark.streets') !== STREETS_VERSION) { db.clear('streets'); prefs.set('mtlpark.streets', STREETS_VERSION); }
   try { ['parkingmtl', 'parkingmtl-panneaux', 'parkingmtl-rues'].forEach(n => indexedDB.deleteDatabase(n)); } catch { /* no IndexedDB */ }
 
   async function cached(key, maxAge, load) {
@@ -114,10 +134,10 @@
   let customTime = null;
   let ready = false;
   let places = [], poles = [];
-  let placeIndex = new Map(), poleIndex = new Map(), coverage = new Set();
+  let placeIndex = new Map(), poleIndex = new Map(), hydrantIndex = new Map(), coverage = new Set();
   let boundaries = [0];
   let snowLots = null, snowSeason = '', snowOutdated = false;
-  const tiles = new Map();       // OSM tile key -> { status, ways, lines, retryAt }
+  const tiles = new Map();       // OSM tile key -> { status, bounds, data, lines, retryAt }
   const tileLayers = new Map();  // OSM tile key -> { stamp, layer }
 
   const now = () => customTime || new Date();
@@ -195,6 +215,36 @@
     tileLayers.clear();
     setStatus('');
     render();
+  }
+
+  // City hydrant inventory, added to the OpenStreetMap hydrants. The dataset is sometimes
+  // empty while the city republishes it: an empty result is retried the next day.
+  async function loadCityHydrants() {
+    let list;
+    const hit = await db.get('data', 'hydrants');
+    if (hit && Date.now() - hit.time < (hit.count ? 30 : 1) * DAY_MS) list = JSON.parse(hit.json);
+    else {
+      const head = await datastore(RESOURCES.hydrants, { limit: 0 });
+      const field = re => (head.fields.find(f => re.test(f.id)) || {}).id;
+      const lat = field(/^lat/i), lng = field(/^lon/i), gone = field(/abandon/i), active = field(/statut/i);
+      list = [];
+      if (head.total && lat && lng) {
+        const fields = [lat, lng, gone, active].filter(Boolean);
+        for (const row of await datastoreAll(RESOURCES.hydrants, fields)) {
+          const [la, ln, g, a] = [lat, lng, gone, active].map(f => (f ? row[fields.indexOf(f)] : ''));
+          const y = toNumber(la), x = toNumber(ln);
+          if (gone && /^(o|oui|y|yes|1|true|vrai)$/i.test(String(g).trim())) continue;
+          if (active && /^(n|non|0|false|faux|inactif)$/i.test(String(a).trim())) continue;
+          if (y > 45 && y < 46 && x > -74.5 && x < -73) list.push([+y.toFixed(6), +x.toFixed(6)]);
+        }
+      }
+      db.put('data', 'hydrants', { time: Date.now(), count: list.length, json: JSON.stringify(list) });
+    }
+    hydrantIndex = indexOf(list.map(([lat, lng]) => ({ lat, lng })));
+    if (!list.length) return;
+    for (const tile of tiles.values()) tile.lines = null;
+    for (const entry of tileLayers.values()) entry.stamp = '';
+    scheduleRender();
   }
 
   const toMinutes = s => { const [h, m] = String(s || '0:0').split(':'); return Number(h) * 60 + (Number(m) || 0); };
@@ -373,6 +423,7 @@
   }
 
   function pieceState(piece, T) {
+    if (piece.clear) return 'banned';
     if (!piece.covered) return 'unknown';
     let state = 'free';
     if (piece.pole) {
@@ -435,9 +486,11 @@
     return out;
   }
 
-  async function fetchStreets(bounds) {
-    const query = '[out:json][timeout:25];way["highway"~"^(residential|tertiary|secondary|primary|unclassified|living_street)$"]('
-      + bounds.map(v => v.toFixed(5)).join(',') + ');out tags geom;';
+  async function fetchStreets([south, west, north, east]) {
+    // ~50 m margin so that streets meeting just outside the tile still count as intersections.
+    const bbox = [south - 0.0005, west - 0.0007, north + 0.0005, east + 0.0007].map(v => v.toFixed(5)).join(',');
+    const query = `[out:json][timeout:25];(way["highway"~"^(${STREET_TYPES})$"](${bbox});`
+      + `node["highway"="crossing"](${bbox});node["emergency"="fire_hydrant"](${bbox}););out geom;`;
     for (const endpoint of OVERPASS) {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 20000);
@@ -449,24 +502,44 @@
           signal: controller.signal
         });
         if (!res.ok) continue;
-        const json = await res.json();
-        return json.elements
-          .filter(e => e.type === 'way' && e.geometry)
-          .map(e => ({ name: (e.tags && e.tags.name) || '', points: e.geometry.map(g => [g.lat, g.lon]) }));
+        return parseStreets((await res.json()).elements);
       } catch { /* try next server */ } finally { clearTimeout(timer); }
     }
     throw new Error('Overpass unavailable');
   }
 
+  function parseStreets(elements) {
+    const data = { ways: [], crossings: [], hydrants: [] };
+    for (const e of elements) {
+      const tags = e.tags || {};
+      if (e.type === 'way' && e.geometry && e.nodes && e.nodes.length === e.geometry.length) {
+        data.ways.push({ name: tags.name || '', type: tags.highway, half: halfWidth(tags), nodes: e.nodes, points: e.geometry.map(g => [g.lat, g.lon]) });
+      } else if (e.type === 'node' && tags.emergency === 'fire_hydrant') {
+        data.hydrants.push([e.lat, e.lon]);
+      } else if (e.type === 'node' && !/^(no|unmarked|informal)$/.test(tags.crossing || '') && tags['crossing:markings'] !== 'no') {
+        data.crossings.push(e.id);
+      }
+    }
+    return data;
+  }
+
+  // Half the roadway width, to measure clearances from the curb rather than from the centre line.
+  function halfWidth(tags) {
+    const width = parseFloat(tags.width), lanes = parseInt(tags.lanes, 10);
+    if (width > 3 && width < 60) return width / 2;
+    if (lanes > 0 && lanes < 9) return lanes * 1.75 + 2.5;
+    return HALF_WIDTH[tags.highway] || 4;
+  }
+
   async function loadTile({ key, x, y }) {
-    const tile = { status: 'loading', ways: null, lines: null, retryAt: 0 };
+    const tile = { status: 'loading', bounds: tileBounds(x, y), data: null, lines: null, retryAt: 0 };
     tiles.set(key, tile);
     try {
       const hit = await db.get('streets', key);
-      if (hit && Date.now() - hit.time < 30 * DAY_MS) tile.ways = hit.ways;
+      if (hit && hit.data && Date.now() - hit.time < 30 * DAY_MS) tile.data = hit.data;
       else {
-        tile.ways = await fetchStreets(tileBounds(x, y));
-        db.put('streets', key, { time: Date.now(), ways: tile.ways });
+        tile.data = await fetchStreets(tile.bounds);
+        db.put('streets', key, { time: Date.now(), data: tile.data });
       }
       tile.status = 'ok';
     } catch {
@@ -476,60 +549,199 @@
     scheduleRender();
   }
 
-  // Cuts every street into ~20 m pieces, one per side, each matched with the nearest pole
-  // and paid spot on that side.
-  function buildLines(ways) {
+  // Cuts each side of every street into pieces of ~20 m, plus shorter ones where the Highway
+  // Safety Code forbids parking without any sign: near intersections, crosswalks and hydrants.
+  function buildLines(tile) {
+    const [south, west, north, east] = tile.bounds;
+    const geoms = tile.data.ways.map(measure);
+    const zones = clearZones(geoms, new Set(tile.data.crossings), hydrantsAround(tile));
     const lines = [];
-    for (const way of ways) {
-      const left = { way, pieces: [] }, right = { way, pieces: [] };
-      for (let i = 0; i < way.points.length - 1; i++) {
-        const [lat1, lng1] = way.points[i], [lat2, lng2] = way.points[i + 1];
-        const kx = 111320 * Math.cos(lat1 * Math.PI / 180), ky = 111320;
-        const dx = (lng2 - lng1) * kx, dy = (lat2 - lat1) * ky, length = Math.hypot(dx, dy);
-        if (length < 0.5) continue;
-        const count = Math.max(1, Math.round(length / PIECE_LENGTH));
-        const ux = dx / length, uy = dy / length;
-        for (let k = 0; k < count; k++) {
-          const a = [lat1 + (lat2 - lat1) * k / count, lng1 + (lng2 - lng1) * k / count];
-          const b = [lat1 + (lat2 - lat1) * (k + 1) / count, lng1 + (lng2 - lng1) * (k + 1) / count];
-          const geom = { way, a, b, ux, uy, kx, ky, length: length / count };
-          left.pieces.push(makePiece(geom, -uy, ux));
-          right.pieces.push(makePiece(geom, uy, -ux));
+    geoms.forEach((g, w) => {
+      if (!PARKING_TYPES.has(g.way.type)) return;
+      for (const side of [1, -1]) {
+        let run = null;
+        for (const piece of cutSide(g, side, zones.get(w + ':' + side) || [])) {
+          // Ways are fetched with a margin: keep only the pieces of this tile.
+          if (piece.lat < south || piece.lat >= north || piece.lng < west || piece.lng >= east) { run = null; continue; }
+          if (!run) { run = { way: g.way, pieces: [] }; lines.push(run); }
+          run.pieces.push(piece);
         }
       }
-      lines.push(left, right);
-    }
+    });
     return lines;
   }
 
-  function makePiece({ way, a, b, ux, uy, kx, ky, length }, nx, ny) {
+  const metersPerLng = lat => 111320 * Math.cos(lat * Math.PI / 180);
+
+  // Distance along the way at each point, and bounding box.
+  function measure(way) {
+    const s = [0], box = [Infinity, Infinity, -Infinity, -Infinity];
+    way.points.forEach(([lat, lng], i) => {
+      box[0] = Math.min(box[0], lat); box[1] = Math.min(box[1], lng);
+      box[2] = Math.max(box[2], lat); box[3] = Math.max(box[3], lng);
+      if (i) s.push(s[i - 1] + Math.hypot((lng - way.points[i - 1][1]) * metersPerLng(lat), (lat - way.points[i - 1][0]) * 111320));
+    });
+    return { way, s, box, length: s[s.length - 1] };
+  }
+
+  // Points at increasing distances along a way.
+  function pointsAt({ way, s }, distances) {
+    let i = 0;
+    return distances.map(d => {
+      while (i < s.length - 2 && s[i + 1] < d) i++;
+      const t = s[i + 1] > s[i] ? (d - s[i]) / (s[i + 1] - s[i]) : 0;
+      const [lat1, lng1] = way.points[i], [lat2, lng2] = way.points[i + 1];
+      return [lat1 + (lat2 - lat1) * t, lng1 + (lng2 - lng1) * t];
+    });
+  }
+
+  // Unit vector (east, north) from point i of a way towards point j.
+  function heading(way, i, j) {
+    const [lat1, lng1] = way.points[i], [lat2, lng2] = way.points[j];
+    const x = (lng2 - lng1) * metersPerLng(lat1), y = (lat2 - lat1) * 111320, n = Math.hypot(x, y);
+    return n > 0.1 ? [x / n, y / n] : null;
+  }
+
+  // Stretches of each street side ("way:side", side 1 = left) where parking is never allowed.
+  function clearZones(geoms, crossings, hydrants) {
+    const zones = new Map();
+    const add = (w, side, from, to, reason) => {
+      const key = w + ':' + side;
+      if (!zones.has(key)) zones.set(key, []);
+      zones.get(key).push([from, to, reason]);
+    };
+
+    const uses = new Map();
+    geoms.forEach((g, w) => g.way.nodes.forEach((id, i) => {
+      if (!uses.has(id)) uses.set(id, []);
+      uses.get(id).push([w, i]);
+    }));
+
+    for (const list of uses.values()) {
+      const ends = list.filter(([w, i]) => i === 0 || i === geoms[w].way.nodes.length - 1).length;
+      if (list.length * 2 - ends < 3) continue;
+      for (const [w, i] of list) {
+        const g = geoms[w], last = g.way.nodes.length - 1;
+        if (!PARKING_TYPES.has(g.way.type)) continue;
+        // Branches of the other streets leaving this node (a street split in two at the node is not a crossing).
+        const branches = [];
+        for (const [w2, j] of list) {
+          const other = geoms[w2].way;
+          if (w2 === w || (other.name && other.name === g.way.name)) continue;
+          for (const k of [j - 1, j + 1]) {
+            const dir = k >= 0 && k < other.nodes.length ? heading(other, j, k) : null;
+            if (dir) branches.push([dir, other.half + INTERSECTION_CLEARANCE]);
+          }
+        }
+        // The corner on each side of each approach: clear up to 5 m past the crossing street's curb.
+        for (const [k, forward] of [[i + 1, true], [i - 1, false]]) {
+          if (k < 0 || k > last) continue;
+          const dir = forward ? heading(g.way, i, k) : heading(g.way, k, i);
+          if (!dir) continue;
+          for (const side of [1, -1]) {
+            const nx = -dir[1] * side, ny = dir[0] * side;
+            let reach = 0;
+            for (const [[bx, by], clearance] of branches) if (bx * nx + by * ny > 0.5) reach = Math.max(reach, clearance);
+            if (reach) add(w, side, forward ? g.s[i] : g.s[i] - reach, forward ? g.s[i] + reach : g.s[i], 'intersection');
+          }
+        }
+      }
+    }
+
+    geoms.forEach((g, w) => {
+      if (!PARKING_TYPES.has(g.way.type)) return;
+      g.way.nodes.forEach((id, i) => {
+        if (!crossings.has(id)) return;
+        for (const side of [1, -1]) add(w, side, g.s[i] - CROSSWALK_CLEARANCE, g.s[i] + CROSSWALK_CLEARANCE, 'crosswalk');
+      });
+    });
+
+    // Each hydrant belongs to the side of the nearest street.
+    for (const [lat, lng] of hydrants) {
+      let best = null, bestDist = 15;
+      geoms.forEach((g, w) => {
+        const pts = g.way.points, [s0, w0, n0, e0] = g.box;
+        if (lat < s0 - 0.00015 || lat > n0 + 0.00015 || lng < w0 - 0.0002 || lng > e0 + 0.0002) return;
+        for (let i = 0; i < pts.length - 1; i++) {
+          const kx = metersPerLng(pts[i][0]);
+          const hx = (lng - pts[i][1]) * kx, hy = (lat - pts[i][0]) * 111320;
+          const dx = (pts[i + 1][1] - pts[i][1]) * kx, dy = (pts[i + 1][0] - pts[i][0]) * 111320;
+          const len = Math.hypot(dx, dy);
+          if (len < 0.1) continue;
+          const along = (hx * dx + hy * dy) / len, across = (dx * hy - dy * hx) / len;
+          if (along < -2 || along > len + 2) continue;
+          const dist = Math.hypot(across, Math.max(0, -along, along - len));
+          if (dist < bestDist) { bestDist = dist; best = { w, side: across > 0 ? 1 : -1, s: g.s[i] + Math.min(Math.max(along, 0), len) }; }
+        }
+      });
+      if (best && PARKING_TYPES.has(geoms[best.w].way.type)) add(best.w, best.side, best.s - HYDRANT_CLEARANCE, best.s + HYDRANT_CLEARANCE, 'hydrant');
+    }
+    return zones;
+  }
+
+  function hydrantsAround(tile) {
+    const [south, west, north, east] = tile.bounds;
+    const list = tile.data.hydrants.slice();
+    inBox(hydrantIndex, south - 0.0003, west - 0.0004, north + 0.0003, east + 0.0004, h => list.push([h.lat, h.lng]));
+    return list;
+  }
+
+  function cutSide(g, side, zones) {
+    const cuts = [g.length];
+    for (let i = 0; i < g.s.length - 1; i++) {
+      const length = g.s[i + 1] - g.s[i], count = Math.max(1, Math.round(length / PIECE_LENGTH));
+      for (let k = 0; k < count; k++) cuts.push(g.s[i] + length * k / count);
+    }
+    for (const [from, to] of zones) cuts.push(from, to);
+    cuts.sort((x, y) => x - y);
+
+    const at = [];
+    for (const d of cuts) if (d >= 0 && d <= g.length && (!at.length || d - at[at.length - 1] >= 0.3)) at.push(d);
+    const points = pointsAt(g, at);
+    const pieces = [];
+    for (let k = 0; k < at.length - 1; k++) {
+      const mid = (at[k] + at[k + 1]) / 2;
+      let clear = null;
+      for (const [from, to, reason] of zones) {
+        if (mid > from && mid < to && (!clear || CLEAR_ORDER.indexOf(reason) < CLEAR_ORDER.indexOf(clear))) clear = reason;
+      }
+      pieces.push(makePiece(g.way, points[k], points[k + 1], side, clear));
+    }
+    return pieces;
+  }
+
+  function makePiece(way, a, b, side, clear) {
     const lat = (a[0] + b[0]) / 2, lng = (a[1] + b[1]) / 2;
+    const kx = metersPerLng(lat), ky = 111320;
+    const dx = (b[1] - a[1]) * kx, dy = (b[0] - a[0]) * ky, length = Math.hypot(dx, dy) || 1;
+    const ux = dx / length, uy = dy / length, nx = -uy * side, ny = ux * side;
+    const piece = { kind: 'piece', way, a, b, lat, lng, nx, ny, pole: null, spot: null, close: false, covered: true, clear };
+    if (clear) { piece.key = clear; return piece; }
+
     const project = item => {
       const ex = (item.lng - lng) * kx, ey = (item.lat - lat) * ky;
       return { across: ex * nx + ey * ny, along: ex * ux + ey * uy, dist: Math.hypot(ex, ey) };
     };
 
-    let pole = null, poleScore = Infinity, poleDist = 0;
+    let poleScore = Infinity, poleDist = 0;
     for (const candidate of near(poleIndex, lat, lng, 2)) {
       const p = project(candidate);
       if (p.across < 2 || p.across > 20 || Math.abs(p.along) > SIGN_REACH) continue;
       const score = Math.hypot(p.across * 0.5, p.along);
-      if (score < poleScore) { poleScore = score; pole = candidate; poleDist = p.dist; }
+      if (score < poleScore) { poleScore = score; piece.pole = candidate; poleDist = p.dist; }
     }
 
-    let spot = null, spotScore = Infinity;
+    let spotScore = Infinity;
     for (const candidate of near(placeIndex, lat, lng, 1)) {
       const p = project(candidate), along = Math.abs(p.along);
       if (p.across < 0.5 || p.across > 15 || along > length / 2 + 4) continue;
-      if (along < spotScore) { spotScore = along; spot = candidate; }
+      if (along < spotScore) { spotScore = along; piece.spot = candidate; }
     }
 
-    const close = !!pole && poleDist <= SHORT_ZONE;
-    const covered = isCovered(lat, lng);
-    return {
-      kind: 'piece', way, a, b, lat, lng, nx, ny, pole, spot, close, covered,
-      key: (pole ? pole.id : '-') + '|' + (close ? 1 : 0) + '|' + (spot ? spot.schedule.id : '-') + '|' + (covered ? 1 : 0)
-    };
+    piece.close = !!piece.pole && poleDist <= SHORT_ZONE;
+    piece.covered = isCovered(lat, lng);
+    piece.key = (piece.pole ? piece.pole.id : '-') + '|' + (piece.close ? 1 : 0) + '|' + (piece.spot ? piece.spot.schedule.id : '-') + '|' + (piece.covered ? 1 : 0);
+    return piece;
   }
 
   const lineWeight = zoom => (zoom >= 19 ? 8 : zoom >= 18 ? 6 : zoom >= 17 ? 4.5 : 3.2);
@@ -540,7 +752,7 @@
   const sideOffset = (zoom, cos) => (lineWeight(zoom) / 2 + 1.5) * 156543.03 * cos / 2 ** zoom;
 
   function buildTileLayer(tile, T, zoom) {
-    if (!tile.lines) tile.lines = buildLines(tile.ways);
+    if (!tile.lines) tile.lines = buildLines(tile);
     const weight = lineWeight(zoom);
     const lat0 = tile.lines.length ? tile.lines[0].way.points[0][0] : 45.5;
     const cos0 = Math.cos(lat0 * Math.PI / 180);
@@ -689,8 +901,6 @@
   // Snow removal parking lots
   // ---------------------------------------------------------------------------
 
-  const toNumber = v => parseFloat(String(v ?? '').replace(',', '.'));
-
   async function loadSnowLots() {
     try {
       const res = await fetch(CKAN + 'package_show?id=stationnements-deneigement');
@@ -769,7 +979,10 @@
 
   function itemHtml(item, state) {
     let html = '<div class="card">' + badge(state) + untilHtml(item);
-    if (item.kind === 'piece') {
+    if (item.kind === 'piece' && item.clear) {
+      html += `<h4>${esc(item.way.name || 'Rue')}</h4><div class="sign">${CLEAR_TEXT[item.clear]}</div>`
+        + '<div class="muted">Interdit même sans panneau (Code de la sécurité routière). Distance estimée.</div>';
+    } else if (item.kind === 'piece') {
       html += `<h4>${esc(item.way.name || 'Rue')}</h4>`;
       if (state === 'unknown') html += '<div class="muted">Aucun panneau répertorié dans ce secteur.</div>';
       if (item.spot) html += spotDetails(item.spot);
@@ -853,12 +1066,53 @@
     render();
   }
 
+  // Bottom sheet: tap or swipe the handle, swipe down from the top, or touch the map to fold it.
+  const sheet = $('sheet');
+  const isOpen = () => sheet.classList.contains('open');
+
   function toggleSheet(open) {
-    $('sheet').classList.toggle('open', open);
+    sheet.classList.toggle('open', open);
     $('grab').setAttribute('aria-expanded', String(open));
+    if (!open) sheet.scrollTop = 0;
   }
 
-  $('grab').addEventListener('click', () => toggleSheet(!$('sheet').classList.contains('open')));
+  let drag = null;
+  sheet.addEventListener('touchstart', e => {
+    drag = e.touches.length === 1 && !e.target.closest('input')
+      ? { y: e.touches[0].clientY, dy: 0, pull: !!e.target.closest('.grab') || sheet.scrollTop <= 0 }
+      : null;
+  }, { passive: true });
+
+  sheet.addEventListener('touchmove', e => {
+    if (!drag) return;
+    drag.dy = e.touches[0].clientY - drag.y;
+    if (isOpen() && drag.pull && drag.dy > 0) {
+      e.preventDefault();
+      sheet.classList.add('dragging');
+      sheet.style.transform = `translateY(${drag.dy}px)`;
+    }
+  }, { passive: false });
+
+  function endDrag(e) {
+    if (!drag) return;
+    const { dy, pull } = drag;
+    drag = null;
+    if (e.type === 'touchend' && isOpen() && pull && dy > 60) {
+      toggleSheet(false);
+      sheet.style.transform = '';
+      requestAnimationFrame(() => sheet.classList.remove('dragging'));
+      return;
+    }
+    sheet.classList.remove('dragging');
+    sheet.style.transform = '';
+    if (e.type === 'touchend' && !isOpen() && dy < -40) toggleSheet(true);
+  }
+  sheet.addEventListener('touchend', endDrag);
+  sheet.addEventListener('touchcancel', endDrag);
+
+  $('map').addEventListener('pointerdown', () => { if (isOpen()) toggleSheet(false); });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && isOpen()) toggleSheet(false); });
+  $('grab').addEventListener('click', () => toggleSheet(!isOpen()));
   $('whenBtn').addEventListener('click', () => { toggleSheet(true); setTimeout(() => $('dt').focus(), 50); });
   $('dt').addEventListener('change', e => { const d = new Date(e.target.value); if (!isNaN(d)) setTime(d); });
   $('nowBtn').addEventListener('click', () => setTime(null));
@@ -1108,7 +1362,7 @@
     syncClock();
     renderCar();
     loadSnowLots();
-    loadCityData().catch(err => {
+    loadCityData().then(() => loadCityHydrants().catch(() => {}), err => {
       console.error(err);
       $('statusTxt').innerHTML = 'Données indisponibles <button class="btn primary" id="retry">Réessayer</button>';
       $('bar').hidden = true;
