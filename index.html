@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="description" content="Carte du stationnement à Montréal : places gratuites, parcomètres, vignettes et nettoyage de rue, selon l'heure.">
+  <meta name="theme-color" content="#0b7a3e">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Parking MTL">
+  <title>Parking MTL</title>
+  <link rel="icon" href="icon.png">
+  <link rel="apple-touch-icon" href="icon.png">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;600;700&family=Barlow+Condensed:wght@600;700&display=swap">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div id="map" role="application" aria-label="Carte du stationnement"></div>
+
+  <header class="top">
+    <form class="search" id="searchForm" role="search">
+      <span class="logo" aria-hidden="true">P</span>
+      <input id="q" type="search" placeholder="Rechercher une adresse" autocomplete="off" enterkeyhint="search" aria-label="Rechercher une adresse">
+      <button type="submit" aria-label="Rechercher">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>
+      </button>
+      <div class="results" id="results" role="listbox"></div>
+    </form>
+    <button class="fab" id="locate" type="button" aria-label="Ma position">
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg>
+    </button>
+  </header>
+
+  <section class="sheet" id="sheet" aria-label="Filtres">
+    <button class="grab" id="grab" type="button" aria-label="Plus d'options" aria-expanded="false"></button>
+
+    <div class="head">
+      <h1 class="title">Parking MTL</h1>
+      <button class="when" id="whenBtn" type="button" aria-label="Changer l'heure"><span class="dot"></span><span id="whenTxt">Maintenant</span></button>
+    </div>
+
+    <label class="switch">
+      <b>Gratuit seulement</b>
+      <input type="checkbox" id="freeOnly" role="switch">
+    </label>
+
+    <div class="actions">
+      <button class="btn primary" id="nearBtn" type="button">Gratuit le plus proche</button>
+      <button class="btn" id="carBtn" type="button">Marquer mon auto</button>
+    </div>
+
+    <div class="chips" id="chips">
+      <button class="chip" type="button" data-cat="free" aria-pressed="true"><span class="swatch" style="background:#13a457"></span><span>Gratuit</span></button>
+      <button class="chip" type="button" data-cat="paid" aria-pressed="true"><span class="swatch" style="background:#d62b23"></span><span>Payant</span></button>
+      <button class="chip" type="button" data-cat="permit" aria-pressed="true"><span class="swatch" style="background:#6d3bd6"></span><span>Vignette</span></button>
+      <button class="chip" type="button" data-cat="cleaning" aria-pressed="true"><span class="swatch" style="background:#ea7a00"></span><span>Nettoyage</span></button>
+      <button class="chip" type="button" data-cat="banned" aria-pressed="true"><span class="swatch" style="background:#4a5057"></span><span>Interdit</span></button>
+      <button class="chip" type="button" data-cat="snow" aria-pressed="true"><span class="swatch snow">P</span><span>Déneigement</span></button>
+    </div>
+    <a class="infoneige" href="https://montreal.ca/services/carte-des-operations-de-deneigement" target="_blank" rel="noopener">Info-Neige : état du déneigement en direct ↗</a>
+
+    <div class="status" id="status" aria-live="polite"><span id="statusTxt">Chargement…</span><span class="bar" id="bar"><i id="barFill"></i></span></div>
+
+    <div class="more">
+      <h3>Heure</h3>
+      <div class="timepick">
+        <input type="datetime-local" id="dt" aria-label="Date et heure">
+        <button class="btn" id="nowBtn" type="button">Maintenant</button>
+      </div>
+
+      <h3>Légende</h3>
+      <div class="legend">
+        <div><span class="swatch" style="background:#13a457"></span>Gratuit à l'heure choisie</div>
+        <div><span class="swatch" style="background:#d62b23"></span>Parcomètre payant</div>
+        <div><span class="swatch" style="background:#6d3bd6"></span>Vignette (S3R) requise</div>
+        <div><span class="swatch" style="background:#ea7a00"></span>Nettoyage de rue en cours</div>
+        <div><span class="swatch" style="background:#4a5057"></span>Interdit</div>
+        <div><span class="swatch dashed"></span>Aucun panneau répertorié</div>
+        <div><span class="swatch snow">P</span>Stationnement pendant le déneigement</div>
+      </div>
+      <p>Chaque côté de rue est coloré selon les panneaux de la Ville les plus proches. La signalisation sur place a toujours priorité.</p>
+      <p class="credits">Données : Ville de Montréal et Agence de mobilité durable (CC BY 4.0). Rues et fond de carte © contributeurs OpenStreetMap.</p>
+    </div>
+  </section>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+  <script src="rules.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
