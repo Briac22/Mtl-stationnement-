@@ -1011,6 +1011,7 @@
   let selected = null;
 
   function openItem(item, state, at) {
+    foldSheet();
     selected = item;
     const content = item.kind === 'snow' ? snowLotHtml(item) : itemHtml(item, state || stateOf(item, timeOf(now())));
     L.popup(popupOptions()).setLatLng(at || [item.lat, item.lng]).setContent(content).openOn(map);
@@ -1066,15 +1067,21 @@
     render();
   }
 
-  // Bottom sheet: tap or swipe the handle, swipe down from the top, or touch the map to fold it.
+  // Bottom sheet, three heights: 'mini' (title only), 'compact' (filters) and 'open' (everything).
+  // Swipe it up or down, tap the handle, or touch the map to fold it.
+  const SHEET_STATES = ['mini', 'compact', 'open'];
   const sheet = $('sheet');
-  const isOpen = () => sheet.classList.contains('open');
+  let sheetState = 'compact';
 
-  function toggleSheet(open) {
-    sheet.classList.toggle('open', open);
-    $('grab').setAttribute('aria-expanded', String(open));
-    if (!open) sheet.scrollTop = 0;
+  function setSheet(state) {
+    sheetState = state;
+    sheet.classList.toggle('open', state === 'open');
+    sheet.classList.toggle('mini', state === 'mini');
+    $('grab').setAttribute('aria-expanded', String(state !== 'mini'));
+    if (state !== 'open') sheet.scrollTop = 0;
   }
+  const stepSheet = steps => setSheet(SHEET_STATES[Math.max(0, Math.min(2, SHEET_STATES.indexOf(sheetState) + steps))]);
+  const foldSheet = () => { if (sheetState === 'open') setSheet('compact'); };
 
   let drag = null;
   sheet.addEventListener('touchstart', e => {
@@ -1086,10 +1093,12 @@
   sheet.addEventListener('touchmove', e => {
     if (!drag) return;
     drag.dy = e.touches[0].clientY - drag.y;
-    if (isOpen() && drag.pull && drag.dy > 0) {
+    if (drag.pull && drag.dy > 0 && sheetState !== 'mini') {
       e.preventDefault();
       sheet.classList.add('dragging');
       sheet.style.transform = `translateY(${drag.dy}px)`;
+    } else if (sheetState !== 'open' && drag.dy < 0) {
+      e.preventDefault();
     }
   }, { passive: false });
 
@@ -1097,23 +1106,30 @@
     if (!drag) return;
     const { dy, pull } = drag;
     drag = null;
-    if (e.type === 'touchend' && isOpen() && pull && dy > 60) {
-      toggleSheet(false);
+    const done = e.type === 'touchend';
+    if (done && pull && dy > 60 && sheetState !== 'mini') {
+      stepSheet(dy > 240 ? -2 : -1);
       sheet.style.transform = '';
       requestAnimationFrame(() => sheet.classList.remove('dragging'));
       return;
     }
     sheet.classList.remove('dragging');
     sheet.style.transform = '';
-    if (e.type === 'touchend' && !isOpen() && dy < -40) toggleSheet(true);
+    if (done && dy < -40 && sheetState !== 'open') stepSheet(1);
   }
   sheet.addEventListener('touchend', endDrag);
   sheet.addEventListener('touchcancel', endDrag);
 
-  $('map').addEventListener('pointerdown', () => { if (isOpen()) toggleSheet(false); });
-  document.addEventListener('keydown', e => { if (e.key === 'Escape' && isOpen()) toggleSheet(false); });
-  $('grab').addEventListener('click', () => toggleSheet(!isOpen()));
-  $('whenBtn').addEventListener('click', () => { toggleSheet(true); setTimeout(() => $('dt').focus(), 50); });
+  $('grab').addEventListener('click', () => setSheet(sheetState === 'compact' ? 'open' : 'compact'));
+  sheet.addEventListener('click', e => { if (sheetState === 'mini' && !e.target.closest('button')) setSheet('compact'); });
+  sheet.addEventListener('pointerdown', () => results.classList.remove('show'));
+  $('map').addEventListener('pointerdown', foldSheet);
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Escape') return;
+    results.classList.remove('show');
+    foldSheet();
+  });
+  $('whenBtn').addEventListener('click', () => { setSheet('open'); setTimeout(() => $('dt').focus(), 50); });
   $('dt').addEventListener('change', e => { const d = new Date(e.target.value); if (!isNaN(d)) setTime(d); });
   $('nowBtn').addEventListener('click', () => setTime(null));
 
@@ -1270,6 +1286,7 @@
 
   function openCar() {
     if (!car) return;
+    foldSheet();
     selected = null;
     map.setView([car.lat, car.lng], Math.max(map.getZoom(), 16));
     L.popup(popupOptions()).setLatLng([car.lat, car.lng]).setContent(carHtml()).openOn(map);

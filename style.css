@@ -125,6 +125,8 @@ button, input { font: inherit; color: inherit; }
   overscroll-behavior: contain; transition: transform .2s ease;
 }
 .sheet.dragging { transition: none; }
+.sheet.mini { cursor: pointer; }
+.sheet.mini > :not(.grab):not(.head) { display: none; }
 .grab {
   position: sticky; top: -6px; z-index: 2; display: block; width: calc(100% + 28px); height: 28px; margin: -6px -14px 2px;
   border: 0; background: var(--bg); cursor: pointer; touch-action: none;
