@@ -11,10 +11,12 @@
   <link rel="icon" href="icon.png">
   <link rel="apple-touch-icon" href="icon.png">
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://donnees.montreal.ca">
+  <link rel="preconnect" href="https://tile.openstreetmap.org">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;600;700&family=Barlow+Condensed:wght@600;700&display=swap">
-  <link rel="stylesheet" href="style.css?v=9">
+  <!-- Fonts load without blocking the first paint. -->
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;600;700&family=Barlow+Condensed:wght@600;700&display=swap" media="print" onload="this.media='all'">
+  <link rel="stylesheet" href="style.css?v=11">
 </head>
 <body>
   <div id="map" role="application" aria-label="Carte du stationnement"></div>
@@ -38,7 +40,12 @@
 
     <div class="head">
       <h1 class="title">Parking MTL</h1>
-      <button class="when" id="whenBtn" type="button" aria-label="Changer l'heure"><span class="dot"></span><span id="whenTxt">Maintenant</span></button>
+      <div class="head-actions">
+        <button class="when" id="whenBtn" type="button" aria-label="Changer l'heure"><span class="dot"></span><span id="whenTxt">Maintenant</span></button>
+        <button class="fold" id="foldBtn" type="button" aria-label="Masquer le menu">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
+        </button>
+      </div>
     </div>
 
     <label class="switch">
@@ -63,6 +70,8 @@
 
     <div class="status" id="status" aria-live="polite"><span id="statusTxt">Chargement…</span><span class="bar" id="bar"><i id="barFill"></i></span></div>
 
+    <button class="morebtn" id="moreBtn" type="button">Heure et légende</button>
+
     <div class="more">
       <h3>Heure</h3>
       <div class="timepick">
@@ -81,12 +90,13 @@
         <div><span class="swatch snow">P</span>Stationnement pendant le déneigement</div>
       </div>
       <p>Chaque côté de rue est coloré selon les panneaux de la Ville les plus proches. Les distances aux intersections et aux bornes sont estimées à partir d'OpenStreetMap. La signalisation sur place a toujours priorité.</p>
-      <p class="credits">Données : Ville de Montréal et Agence de mobilité durable (CC BY 4.0). Rues et fond de carte © contributeurs OpenStreetMap.</p>
+      <p class="credits">Version 11. Données : Ville de Montréal et Agence de mobilité durable (CC BY 4.0). Rues et fond de carte © contributeurs OpenStreetMap.</p>
     </div>
   </section>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
-  <script src="rules.js?v=9"></script>
-  <script src="app.js?v=9"></script>
+  <script src="rules.js?v=11"></script>
+  <script src="streets.js?v=11"></script>
+  <script src="app.js?v=11"></script>
 </body>
 </html>
